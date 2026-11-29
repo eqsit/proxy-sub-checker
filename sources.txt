@@ -1,2 +1,2 @@
-web https://raw.githubusercontent.com/theakres/Proxy/main/proxies.json
+https://raw.githubusercontent.com/theakres/Proxy/main/proxies.json
 mtproto https://raw.githubusercontent.com/Chumbayoumba/free-telegram-proxy-russia-2026/main/mtproto.json
