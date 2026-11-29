@@ -1,128 +1,137 @@
 [
   {
-    "server": "dns.dnsrender.info",
-    "port": 443,
-    "secret": "ee79e344818749bd7ac519130220c25d09",
-    "country": "NL",
-    "check_ms": 300,
-    "ping_ms": 30,
-    "checked_at": "2026-11-29T09:49:29Z"
-  },
-  {
     "server": "html.geo-cdn.ru",
     "port": 443,
     "secret": "ee79e344818749bd7ac519130220c25d09",
     "country": "NL",
-    "check_ms": 284,
-    "ping_ms": 31,
-    "checked_at": "2026-11-29T09:49:29Z"
+    "check_ms": 153,
+    "ping_ms": 30,
+    "checked_at": "2026-11-29T09:50:29Z"
   },
   {
-    "server": "super.alotaxi.info",
-    "port": 4515,
-    "secret": "eee9a4f23b1d768c04a8d7f39120ca5b6e6d61782e7275",
-    "country": "HK",
-    "check_ms": 295,
-    "ping_ms": 32,
-    "checked_at": "2026-11-29T09:49:29Z"
+    "server": "dns.dnsrender.info",
+    "port": 443,
+    "secret": "ee79e344818749bd7ac519130220c25d09",
+    "country": "NL",
+    "check_ms": 154,
+    "ping_ms": 30,
+    "checked_at": "2026-11-29T09:50:29Z"
   },
   {
     "server": "host.white-dns.info",
     "port": 443,
     "secret": "ee3e85aac6e7bcc0ba3847479bff8ef2a4",
     "country": "NL",
-    "check_ms": 302,
-    "ping_ms": 32,
-    "checked_at": "2026-11-29T09:49:29Z"
-  },
-  {
-    "server": "51.158.187.113",
-    "port": 38443,
-    "secret": "ddca11911c0de0faffec7edbada55cab1e",
-    "country": "NL",
-    "check_ms": 160,
-    "ping_ms": 35,
-    "checked_at": "2026-11-29T09:49:29Z"
+    "check_ms": 156,
+    "ping_ms": 30,
+    "checked_at": "2026-11-29T09:50:29Z"
   },
   {
     "server": "amsterdam.geodns.info",
     "port": 443,
     "secret": "ee79e344818749bd7ac519130220c25d09",
     "country": "NL",
-    "check_ms": 339,
-    "ping_ms": 44,
-    "checked_at": "2026-11-29T09:49:30Z"
+    "check_ms": 250,
+    "ping_ms": 30,
+    "checked_at": "2026-11-29T09:50:29Z"
   },
   {
-    "server": "tg6.turboass.live",
-    "port": 443,
-    "secret": "ee7dc49d6324c1013b0f53382ef12cc1107467362e747572626f6173732e6c697665",
+    "server": "super.alotaxi.info",
+    "port": 4515,
+    "secret": "eee9a4f23b1d768c04a8d7f39120ca5b6e6d61782e7275",
+    "country": "HK",
+    "check_ms": 145,
+    "ping_ms": 32,
+    "checked_at": "2026-11-29T09:50:29Z"
+  },
+  {
+    "server": "51.158.187.113",
+    "port": 38443,
+    "secret": "ddca11911c0de0faffec7edbada55cab1e",
     "country": "NL",
-    "check_ms": 384,
-    "ping_ms": 44,
-    "checked_at": "2026-11-29T09:49:30Z"
+    "check_ms": 120,
+    "ping_ms": 37,
+    "checked_at": "2026-11-29T09:50:29Z"
   },
   {
     "server": "212.47.236.50",
     "port": 38443,
     "secret": "ddca11911c0de0faffec7edbada55cab1e",
     "country": "FR",
-    "check_ms": 275,
-    "ping_ms": 45,
-    "checked_at": "2026-11-29T09:49:30Z"
+    "check_ms": 151,
+    "ping_ms": 42,
+    "checked_at": "2026-11-29T09:50:29Z"
   },
   {
-    "server": "186.246.4.174",
-    "port": 8443,
-    "secret": "ddbd7949ea22934a3af773233bd1e6cd87",
-    "country": "RU",
-    "check_ms": 429,
-    "ping_ms": 104,
-    "checked_at": "2026-11-29T09:49:30Z"
-  },
-  {
-    "server": "ppl.vpnpplvpn.top",
-    "port": 8443,
-    "secret": "ddbd7949ea22934a3af773233bd1e6cd87",
-    "country": "RU",
-    "check_ms": 561,
-    "ping_ms": 108,
-    "checked_at": "2026-11-29T09:49:30Z"
-  },
-  {
-    "server": "stone27.home.kg",
-    "secret": "9fc8d7d1aeee614bd5fa3b760da44dd3",
-    "via": "websocket",
-    "country": "RU",
-    "check_ms": 1112,
-    "ping_ms": 121,
-    "checked_at": "2026-11-29T09:49:30Z"
+    "server": "tg6.turboass.live",
+    "port": 443,
+    "secret": "ee7dc49d6324c1013b0f53382ef12cc1107467362e747572626f6173732e6c697665",
+    "country": "NL",
+    "check_ms": 239,
+    "ping_ms": 47,
+    "checked_at": "2026-11-29T09:50:29Z"
   },
   {
     "server": "vale86.oops.wtf",
     "secret": "9fc8d7d1aeee614bd5fa3b760da44dd3",
     "via": "websocket",
     "country": "RU",
-    "check_ms": 1119,
-    "ping_ms": 123,
-    "checked_at": "2026-11-29T09:49:31Z"
+    "check_ms": 1217,
+    "ping_ms": 99,
+    "checked_at": "2026-11-29T09:50:31Z"
+  },
+  {
+    "server": "186.246.4.174",
+    "port": 8443,
+    "secret": "ddbd7949ea22934a3af773233bd1e6cd87",
+    "country": "RU",
+    "check_ms": 413,
+    "ping_ms": 105,
+    "checked_at": "2026-11-29T09:50:29Z"
+  },
+  {
+    "server": "ppl.vpnpplvpn.top",
+    "port": 8443,
+    "secret": "ddbd7949ea22934a3af773233bd1e6cd87",
+    "country": "RU",
+    "check_ms": 441,
+    "ping_ms": 105,
+    "checked_at": "2026-11-29T09:50:29Z"
+  },
+  {
+    "server": "83.166.254.251",
+    "port": 443,
+    "secret": "dd9e1dde0de02a2e7c22d10e2fff841013",
+    "country": "RU",
+    "check_ms": 342,
+    "ping_ms": 119,
+    "checked_at": "2026-11-29T09:50:29Z"
+  },
+  {
+    "server": "stone27.home.kg",
+    "secret": "9fc8d7d1aeee614bd5fa3b760da44dd3",
+    "via": "websocket",
+    "country": "RU",
+    "check_ms": 987,
+    "ping_ms": 149,
+    "checked_at": "2026-11-29T09:50:30Z"
   },
   {
     "server": "pine31.photo-frame.com",
     "secret": "9fc8d7d1aeee614bd5fa3b760da44dd3",
     "via": "websocket",
     "country": "RU",
-    "check_ms": 1251,
-    "ping_ms": 137,
-    "checked_at": "2026-11-29T09:49:30Z"
+    "check_ms": 1131,
+    "ping_ms": 168,
+    "checked_at": "2026-11-29T09:50:30Z"
   },
   {
     "server": "web.es.nvrsk-not-news.ru",
     "secret": "9f28808baf85ae93956b1dd3eb9ee0d0",
     "via": "https",
     "country": "ES",
-    "check_ms": 855,
-    "ping_ms": 234,
-    "checked_at": "2026-11-29T09:49:31Z"
+    "check_ms": 820,
+    "ping_ms": 206,
+    "checked_at": "2026-11-29T09:50:30Z"
   }
 ]
