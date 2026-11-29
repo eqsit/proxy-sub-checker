@@ -1,0 +1,34 @@
+[Unit]
+Description=Verify Telegram proxy feeds from Vyrex
+Wants=network-online.target
+After=network-online.target
+OnSuccess=proxy-sub-publisher.service
+
+[Service]
+Type=oneshot
+User=proxy-sub-checker
+Group=proxy-sub-checker
+StateDirectory=proxy-sub-checker
+StateDirectoryMode=0755
+ExecStart=/opt/proxy-sub-checker/checker -sources /opt/proxy-sub-checker/sources.txt -output /var/lib/proxy-sub-checker/proxies.json -limit 160 -workers 4
+Environment=GOMAXPROCS=1 GOMEMLIMIT=32MiB
+TimeoutStartSec=250
+CPUQuota=20%
+CPUWeight=10
+IOWeight=10
+Nice=15
+MemoryHigh=56M
+MemoryMax=96M
+MemorySwapMax=0
+OOMScoreAdjust=500
+TasksMax=32
+LimitNOFILE=256
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

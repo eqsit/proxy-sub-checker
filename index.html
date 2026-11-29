@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Прокси Telegram · проверка из РФ</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+  body { max-width: 52rem; margin: 3rem auto; padding: 0 1rem; }
+  h1 { font-size: clamp(1.7rem, 5vw, 2.3rem); }
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  th, td { padding: .65rem .4rem; border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+  th:first-child, td:first-child { overflow-wrap: anywhere; }
+  td:last-child { white-space: nowrap; }
+  nav { display: flex; flex-wrap: wrap; gap: 1rem; margin: 1.5rem 0; }
+</style>
+<h1>Прокси Telegram</h1>
+<p id="status" role="status">Загружаем список…</p>
+<nav><a href="https://raw.githubusercontent.com/eqsit/proxy-sub-checker/feed/proxies.json">JSON</a><a href="https://raw.githubusercontent.com/eqsit/proxy-sub-checker/main/proxy_sub.plugin" download>Плагин exteraGram</a></nav>
+<table hidden><thead><tr><th>Прокси</th><th>Транспорт</th><th>Время проверки</th></tr></thead><tbody></tbody></table>
+<script type="module">
+const url = 'https://raw.githubusercontent.com/eqsit/proxy-sub-checker/feed/proxies.json';
+const status = document.querySelector('#status');
+const table = document.querySelector('table');
+const body = document.querySelector('tbody');
+async function renew() {
+  try {
+    const response = await fetch(url, {cache: 'no-store'});
+    if (!response.ok) throw new Error('Feed unavailable');
+    const entries = (await response.json()).filter(row => {
+      const elapsed = Date.now() - Date.parse(row.checked_at);
+      return elapsed >= -120000 && elapsed <= 1200000;
+    });
+    body.replaceChildren();
+    for (const row of entries) {
+      const params = new URLSearchParams({server: row.server, secret: row.secret});
+      if (!row.via) params.set('port', row.port);
+      const link = document.createElement('a');
+      link.href = `tg://${row.via ? 'webproxy' : 'proxy'}?${params}`;
+      link.textContent = row.port ? `${row.server}:${row.port}` : row.server;
+      const tr = body.insertRow();
+      tr.insertCell().append(link);
+      tr.insertCell().textContent = row.via === 'web' ? 'WebProxy' : (row.via || 'MTProto');
+      tr.insertCell().textContent = `${row.check_ms} мс`;
+    }
+    table.hidden = entries.length === 0;
+    status.textContent = entries.length ? `Проверено с Vyrex в РФ · ${entries.length} доступно` : 'В свежем списке нет доступных прокси.';
+  } catch {
+    table.hidden = true;
+    status.textContent = 'Список временно недоступен.';
+  }
+}
+renew();
+setInterval(renew, 60000);
+</script>
+</html>

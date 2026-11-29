@@ -1,0 +1,462 @@
+import hashlib
+import ipaddress
+import json
+import os
+import time
+import urllib.request
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlencode, urlparse
+
+from android.net import Uri
+from android_utils import log, run_on_ui_thread
+from babel import Locale
+from base_plugin import BasePlugin
+from client_utils import PLUGINS_QUEUE, get_last_fragment, get_user_config, run_on_queue, send_document, send_message
+from java import jclass
+from org.telegram.tgnet import TLRPC
+from ui.alert import AlertDialogBuilder
+from ui.bulletin import BulletinHelper
+from ui.settings import Divider, Header, Selector, Switch, Text
+
+__id__ = "proxy_sub_ru"
+__name__ = "Proxy Sub RU"
+__description__ = "Загружает списки прокси MTProto и WebProxy из удалённого источника и добавляет их в клиент.\n\nВозможности:\n • Фильтрация по протоколам и странам со счётчиками\n • Экспорт прокси (MTProto, WebProxy, SOCKS) в Избранное сообщением или файлом"
+__author__ = "@akresik"
+__version__ = "4.2.0"
+__min_version__ = "13.1.1"
+__icon__ = "OliverEmoji/21"
+__requirements__ = "babel"
+__category__ = "tools"
+
+_SOURCE = "https://raw.githubusercontent.com/eqsit/proxy-sub-checker/feed/proxies.json"
+_MANAGED_KEY = "managed_proxy_ids"
+_MAX_AGE_SECONDS = 20 * 60
+
+_COUNTRIES = None
+_PROTOCOLS = None
+
+def _parse_entry(entry):
+    if not isinstance(entry, dict):
+        return None
+    server = entry.get("server")
+    if not isinstance(server, str) or not server:
+        return None
+    secret = entry.get("secret", "")
+    if not isinstance(secret, str) or not secret:
+        return None
+    via = entry.get("via")
+    if isinstance(via, str) and via:
+        return {"type": "web", "via": via, "server": server, "secret": secret}
+    try:
+        port = int(entry.get("port"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not 1 <= port <= 65535:
+        return None
+    subtype = "faketls" if secret.lower().startswith("ee") else "padding"
+    return {"type": "mtproto", "subtype": subtype, "server": server, "port": int(port), "secret": secret}
+
+def _proxy_key(settings):
+    identity = json.dumps([
+        str(settings.getType()), str(settings.getAddress()), settings.getPort(),
+        str(settings.getSecret()), str(settings.getUser()), str(settings.getPassword()),
+    ], separators=(",", ":"))
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def _build_uri(p):
+    params = {"server": p["server"], "secret": p["secret"]}
+    if p["type"] == "web":
+        return "tg://webproxy?" + urlencode(params)
+    params["port"] = p["port"]
+    return "tg://proxy?" + urlencode(params)
+
+
+def _proto_setting_key(p):
+    if p["type"] == "web":
+        return "web_" + p["via"].replace("-", "_")
+    return "mtproto_" + p["subtype"]
+
+def _entry_country(entry):
+    v = entry.get("country")
+    if isinstance(v, str) and len(v.strip()) == 2 and v.strip().isalpha():
+        return v.strip().upper()
+    return None
+
+def _country_flag(code):
+    return "".join(chr(0x1F1E6 + ord(c) - 65) for c in code)
+
+def _country_name(code):
+    try:
+        return Locale("ru").territories.get(code) or code
+    except Exception:
+        return code
+
+def _country_sorted():
+    items = [(code, cnt, _country_name(code)) for code, cnt in (_COUNTRIES or {}).items()]
+    items.sort(key=lambda x: (-x[1], x[2].lower()))
+    return items
+
+def _mtp_sort_key(e):
+    try:
+        ip_key = (0, int(ipaddress.ip_address(e["addr"])))
+    except Exception:
+        ip_key = (1, e["addr"])
+    return (ip_key, e["port"], len(e["secret"]), e["secret"])
+
+def _web_sort_key(line):
+    p = parse_qs(urlparse(line).query)
+    return (p.get("server", [""])[0], p.get("secret", [""])[0])
+
+def _socks_line(e):
+    line = f"tg://socks?server={e['addr']}&port={e['port']}"
+    if e["user"]:
+        line += f"&user={e['user']}"
+    if e["pass"]:
+        line += f"&pass={e['pass']}"
+    return line
+
+def _proxy_controller():
+    return jclass("com.exteragram.messenger.proxy.ProxyController").getInstance()
+
+class ProxyManagerPlugin(BasePlugin):
+    def notify(self, text, kind="info"):
+        try:
+            if kind == "error":
+                log(f"[PS] ошибка: {text}")
+            if kind == "error":
+                BulletinHelper.show_error(text)
+            elif kind == "success":
+                BulletinHelper.show_success(text)
+            else:
+                BulletinHelper.show_info(text)
+        except Exception as e:
+            log(f"[PS] notify error: {e}")
+
+    def create_settings(self):
+        return [
+            Header(text="Что получать"),
+        ] + ([
+            Text(text="Список протоколов и стран", icon="msg_retry", accent=True, on_click=lambda v: self._fetch_stats()),
+        ] if _PROTOCOLS is None else [
+            Switch(key="filter_enabled", text="Фильтр", icon="msg_folders", default=True, on_change=lambda v: self.set_setting("filter_reload", time.time(), reload_settings=True)),
+        ]) + ([
+            Selector(key="fetch_mode", text="Способ получения", icon="msg_list", default=0, items=["Протокол", "Страна"], on_change=lambda i: self.set_setting("fetch_mode_reload", i, reload_settings=True)),
+        ] + self._stats_settings() if self._filter_on() else []) + [
+            Divider(text="Выберите типы прокси, которые хотите получать. Список обновляется после проверки с российского сервера." + ("" if self._filter_on() else " Без фильтра при получении будут добавлены все доступные прокси.")),
+            Header(text="Действия"),
+            Text(text="Обновить список прокси", icon="msg_download", on_click=lambda v: self._fetch_proxies()),
+            Text(text="Экспортировать прокси", icon="msg_share", on_click=lambda v: self._export_proxies()),
+            Text(text="Удалить все прокси", icon="msg_delete", red=True, on_click=lambda v: self._confirm_delete_all()),
+        ]
+
+    def _filter_on(self):
+        return _PROTOCOLS is not None and bool(self.get_setting("filter_enabled", True))
+
+    def _stats_settings(self):
+        if self.get_setting("fetch_mode", 0) == 1:
+            if not _COUNTRIES:
+                return [Text(text="В источнике нет данных о странах")]
+            items = [Header(text="Страна")]
+            for code, cnt, name in _country_sorted():
+                items.append(Switch(key=f"country_{code}", text=f"{_country_flag(code)} {name} ({cnt})", default=False))
+            return items
+        items = []
+        last = None
+        for key, label, group in [
+            ("mtproto_faketls", "FakeTLS", "MTProto"),
+            ("mtproto_padding", "Padding", "MTProto"),
+            ("web_websocket", "WebSocket", "WebProxy"),
+            ("web_websocket_lanes", "WebSocket-Lanes", "WebProxy"),
+            ("web_https", "HTTPS", "WebProxy"),
+            ("web_https_lanes", "HTTPS-Lanes", "WebProxy"),
+        ]:
+            cnt = _PROTOCOLS.get(key)
+            if not cnt:
+                continue
+            if group != last:
+                items.append(Header(text=group))
+                last = group
+            items.append(Switch(key=key, text=f"{label} ({cnt})", default=False))
+        return items
+
+    def _reset_filters(self):
+        keys = set(["mtproto_faketls", "mtproto_padding", "web_websocket", "web_websocket_lanes", "web_https", "web_https_lanes"])
+        for code in (_COUNTRIES or {}):
+            keys.add(f"country_{code}")
+        try:
+            for k in list(self.export_settings().keys()):
+                if str(k).startswith("country_"):
+                    keys.add(k)
+        except Exception as e:
+            log(f"[PS] export_settings failed: {e}")
+        for key in keys:
+            self.set_setting(key, False)
+
+    def _selection_error(self):
+        if not self._filter_on():
+            return None
+        if self.get_setting("fetch_mode", 0) == 1:
+            if _COUNTRIES and not any(self.get_setting(f"country_{c}", False) for c in _COUNTRIES):
+                return "Выберите хотя бы одну страну."
+        elif not any(self.get_setting(key, False) for key in ["mtproto_faketls", "mtproto_padding", "web_websocket", "web_websocket_lanes", "web_https", "web_https_lanes"]):
+            return "Выберите хотя бы один протокол."
+        return None
+
+    def _country_allowed(self, entry):
+        if not self._filter_on() or self.get_setting("fetch_mode", 0) != 1 or not _COUNTRIES:
+            return True
+        c = _entry_country(entry)
+        if not c:
+            return True
+        return self.get_setting(f"country_{c}", False)
+
+    def _is_allowed(self, p):
+        if not self._filter_on() or self.get_setting("fetch_mode", 0) == 1:
+            return True
+        key = _proto_setting_key(p)
+        if key not in ["mtproto_faketls", "mtproto_padding", "web_websocket", "web_websocket_lanes", "web_https", "web_https_lanes"]:
+            return True
+        return self.get_setting(key, False)
+
+    def _load_entries(self):
+        try:
+            with urllib.request.urlopen(_SOURCE, timeout=8) as resp:
+                body = resp.read(1_048_577)
+            if len(body) > 1_048_576:
+                raise ValueError("feed too large")
+            entries = json.loads(body)
+            if not isinstance(entries, list):
+                raise ValueError("invalid feed format")
+            now = datetime.now(timezone.utc)
+            fresh = []
+            for entry in entries:
+                if _parse_entry(entry) is None:
+                    raise ValueError("invalid feed entry")
+                checked = datetime.fromisoformat(entry["checked_at"].replace("Z", "+00:00"))
+                age = (now - checked).total_seconds()
+                if -120 <= age <= _MAX_AGE_SECONDS:
+                    fresh.append(entry)
+            return fresh
+        except Exception as e:
+            log(f"[PS] source failed: {e}")
+        return None
+
+    def _fetch_stats(self):
+        BulletinHelper.show_info("Загружаем списки протоколов и стран…")
+        run_on_queue(self._do_fetch_stats, PLUGINS_QUEUE)
+
+    def _do_fetch_stats(self):
+        entries = self._load_entries()
+        if entries is None:
+            return run_on_ui_thread(lambda: self.notify("Не удалось загрузить списки из источника", "error"))
+        countries = {}
+        protocols = {}
+        for entry in entries:
+            p = _parse_entry(entry)
+            if p is None:
+                continue
+            k = _proto_setting_key(p)
+            protocols[k] = protocols.get(k, 0) + 1
+            c = _entry_country(entry)
+            if c:
+                countries[c] = countries.get(c, 0) + 1
+        if not protocols:
+            return run_on_ui_thread(lambda: self.notify("В источнике нет прокси", "error"))
+        def done():
+            global _COUNTRIES, _PROTOCOLS
+            _COUNTRIES = None
+            _PROTOCOLS = None
+            self.set_setting("stats_loaded_at", time.time(), reload_settings=True)
+            _COUNTRIES = countries
+            _PROTOCOLS = protocols
+            self._reset_filters()
+            run_on_ui_thread(lambda: self.set_setting("stats_reloaded_at", time.time(), reload_settings=True))
+        run_on_ui_thread(done)
+
+    def _fetch_proxies(self):
+        error = self._selection_error()
+        if error:
+            return BulletinHelper.show_info(error)
+        BulletinHelper.show_info("Загружаем список прокси…")
+        run_on_queue(self._do_fetch, PLUGINS_QUEUE)
+
+    def _do_fetch(self):
+        entries = self._load_entries()
+        if entries is None:
+            return run_on_ui_thread(lambda: self.notify("Не удалось загрузить прокси из источника", "error"))
+        try:
+            controller = _proxy_controller()
+            proxy_info = jclass("org.telegram.messenger.SharedConfig$ProxyInfo")
+            proxy_settings = jclass("org.telegram.utils.proxy.ProxySettings")
+            current = controller.getProxyList()
+            existing = {_proxy_key(current.get(i).settings): current.get(i) for i in range(current.size())}
+            owned = set(json.loads(self.get_setting(_MANAGED_KEY, "[]"))) & existing.keys()
+            feed_keys = set()
+            added = already_present = removed = skipped = 0
+            safe_to_remove = True
+            try:
+                for entry in entries:
+                    p = _parse_entry(entry)
+                    try:
+                        settings = proxy_settings.fromUri(Uri.parse(_build_uri(p)))
+                        if settings is None:
+                            raise ValueError("URI rejected by client")
+                        key = _proxy_key(settings)
+                        feed_keys.add(key)
+                    except Exception as e:
+                        log(f"[PS] invalid proxy URI: {type(e).__name__}")
+                        safe_to_remove = False
+                        skipped += 1
+                        continue
+                    if not (self._is_allowed(p) and self._country_allowed(entry)):
+                        continue
+                    if key in existing:
+                        already_present += 1
+                        continue
+                    try:
+                        candidate = proxy_info(settings)
+                        stored = controller.addProxy(candidate)
+                        existing[key] = stored
+                        if stored == candidate:
+                            owned.add(key)
+                            added += 1
+                        else:
+                            already_present += 1
+                    except Exception as e:
+                        log(f"[PS] add failed: {type(e).__name__}")
+                        skipped += 1
+                if safe_to_remove:
+                    for key in owned - feed_keys:
+                        try:
+                            controller.deleteProxy(existing[key])
+                            owned.remove(key)
+                            removed += 1
+                        except Exception as e:
+                            log(f"[PS] delete failed: {type(e).__name__}")
+                            skipped += 1
+            finally:
+                self.set_setting(_MANAGED_KEY, json.dumps(sorted(owned)))
+            if added or removed:
+                def refresh():
+                    nc = jclass("org.telegram.messenger.NotificationCenter")
+                    nc.getGlobalInstance().postNotificationName(nc.proxySettingsChanged)
+                run_on_ui_thread(refresh)
+            msg = f"Добавлено: {added}. Уже было: {already_present}. Убрано: {removed}."
+            if not entries:
+                msg = "В свежем списке нет проверенных прокси. " + msg
+            if skipped:
+                msg += f" Пропущено: {skipped}."
+            run_on_ui_thread(lambda: BulletinHelper.show_info(msg))
+        except Exception as e:
+            log(f"[PS] update failed: {type(e).__name__}")
+            run_on_ui_thread(lambda: self.notify("Не удалось обновить список прокси.", "error"))
+
+    def _confirm_delete_all(self):
+        try:
+            total = _proxy_controller().getProxyList().size()
+        except Exception as e:
+            log(f"[PS] count error: {e}")
+            total = -1
+        if total == 0:
+            return BulletinHelper.show_info("Нет прокси для удаления.")
+        frag = get_last_fragment()
+        act = frag.getParentActivity() if frag else None
+        if not act:
+            return self.notify("Не удалось показать окно подтверждения", "error")
+        cnt_txt = f" ({total})" if total > 0 else ""
+        b = AlertDialogBuilder(act)
+        b.set_title("Удалить все прокси?")
+        b.set_message(f"После нажатия этой кнопки все прокси{cnt_txt} будут удалены. Рекомендуется сделать экспорт, если среди них есть нужные вам прокси.")
+        def on_ok(bld, which):
+            bld.dismiss()
+            run_on_queue(lambda: self._do_delete_all(total), PLUGINS_QUEUE)
+        b.set_positive_button("Удалить", on_ok)
+        b.set_negative_button("Отмена", lambda bld, which: bld.dismiss())
+        b.show()
+
+    def _do_delete_all(self, total):
+        try:
+            PC = _proxy_controller()
+            pl = PC.getProxyList()
+            if pl.size() == 0:
+                return run_on_ui_thread(lambda: BulletinHelper.show_info("Нет прокси для удаления."))
+            for i in range(pl.size()):
+                PC.deleteProxy(pl.get(i))
+            try:
+                nc = jclass("org.telegram.messenger.NotificationCenter")
+                nc.getGlobalInstance().postNotificationName(nc.proxySettingsChanged)
+            except Exception as e:
+                log(f"[PS] proxy list refresh error: {e}")
+            if PC.getProxyList().size() == 0:
+                run_on_ui_thread(lambda: BulletinHelper.show_success(f"Удалено прокси: {total}." if total > 0 else "Все прокси удалены."))
+            else:
+                run_on_ui_thread(lambda: self.notify("Не удалось удалить все прокси.", "error"))
+        except Exception as e:
+            log(f"[PS] delete all error: {e}")
+            run_on_ui_thread(lambda: self.notify(f"Ошибка удаления: {e}", "error"))
+
+    def _export_proxies(self):
+        run_on_queue(self._do_export, PLUGINS_QUEUE)
+
+    def _do_export(self):
+        try:
+            pl = _proxy_controller().getProxyList()
+            if pl.size() == 0:
+                return run_on_ui_thread(lambda: BulletinHelper.show_info("Нет прокси для экспорта."))
+            faketls, padding, web, socks = [], [], [], []
+            for i in range(pl.size()):
+                s = pl.get(i).settings
+                addr, port, secret = s.getAddress(), s.getPort(), s.getSecret()
+                if str(s.getType()) == "WEB":
+                    web.append(f"tg://webproxy?server={addr}&secret={secret}")
+                elif not secret:
+                    socks.append({"addr": addr, "port": port, "secret": "", "user": s.getUser(), "pass": s.getPassword()})
+                else:
+                    e = {"addr": addr, "port": port, "secret": secret,
+                         "line": f"tg://proxy?server={addr}&port={port}&secret={secret}"}
+                    (faketls if secret.startswith("ee") else padding).append(e)
+            faketls.sort(key=_mtp_sort_key)
+            padding.sort(key=_mtp_sort_key)
+            web.sort(key=_web_sort_key)
+            socks.sort(key=_mtp_sort_key)
+            sections = []
+            if faketls: sections.append("FakeTLS (MTP):\n" + "\n".join(e["line"] for e in faketls))
+            if padding: sections.append("Padding (MTP):\n" + "\n".join(e["line"] for e in padding))
+            if web: sections.append("WebProxy:\n" + "\n".join(web))
+            if socks: sections.append("SOCKS:\n" + "\n".join(_socks_line(e) for e in socks))
+            if not sections:
+                return run_on_ui_thread(lambda: self.notify("Не удалось сформировать список.", "error"))
+            txt = "\n\n".join(sections)
+            total = len(faketls) + len(padding) + len(web) + len(socks)
+            entities = []
+            offset = 0
+            for section in sections:
+                bold = TLRPC.TL_messageEntityBold()
+                bold.offset = offset
+                bold.length = section.index("\n")
+                entities.append(bold)
+                offset += len(section.encode("utf-16-le")) // 2 + 2
+            q = TLRPC.TL_messageEntityBlockquote()
+            q.collapsed = True
+            q.offset = 0
+            q.length = len(txt.encode("utf-16-le")) // 2
+            entities.append(q)
+            peer = get_user_config().getClientUserId()
+            if len(txt.encode("utf-16-le")) // 2 <= 4096:
+                send_message({"peer": peer, "message": txt, "entities": entities})
+                run_on_ui_thread(lambda: BulletinHelper.show_success(f"Экспортировано {total} прокси в Избранное."))
+            else:
+                suffix = hashlib.sha1(str(time.time()).encode()).hexdigest()[:7]
+                fname = f"proxy-{suffix}.txt"
+                fpath = os.path.join(
+                    jclass("org.telegram.messenger.ApplicationLoader").applicationContext.getCacheDir().getAbsolutePath(),
+                    fname
+                )
+                with open(fpath, "w", encoding="utf-8") as f:
+                    f.write(txt)
+                send_document(peer, fpath)
+                run_on_ui_thread(lambda: BulletinHelper.show_success(f"Экспортировано {total} прокси файлом в Избранное."))
+        except Exception as e:
+            log(f"[PS] export error: {e}")
+            run_on_ui_thread(lambda: self.notify(f"Ошибка экспорта: {e}", "error"))

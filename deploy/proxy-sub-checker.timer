@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the Vyrex proxy feed
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=proxy-sub-checker.service
+
+[Install]
+WantedBy=timers.target

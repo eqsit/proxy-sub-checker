@@ -1,0 +1,29 @@
+[Unit]
+Description=Publish verified proxy JSON to GitHub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=proxy-sub-publisher
+Group=proxy-sub-publisher
+StateDirectory=proxy-sub-publisher
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/proxy-sub-publisher
+LoadCredential=deploy-key:/etc/proxy-sub-checker/deploy-key
+ExecStart=/opt/proxy-sub-checker/publish
+TimeoutStartSec=45
+Nice=15
+CPUQuota=10%
+MemoryMax=64M
+MemorySwapMax=0
+OOMScoreAdjust=500
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

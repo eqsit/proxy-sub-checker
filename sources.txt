@@ -1,0 +1,9 @@
+https://raw.githubusercontent.com/theakres/Proxy/main/proxies.json
+https://vnespiska.win/api/proxies-ru.json
+https://raw.githubusercontent.com/Chumbayoumba/free-telegram-proxy-russia-2026/main/mtproto.json
+https://raw.githubusercontent.com/tgmtproxy/mtproxy/main/proxies.json
+https://raw.githubusercontent.com/ALIILAPRO/MTProtoProxy/main/mtproto.txt
+https://raw.githubusercontent.com/suryadev-sm/free-mtproto-proxy-list/main/proxies.txt
+https://raw.githubusercontent.com/Iliya3ProX/good_proxies/main/proxies.txt
+https://raw.githubusercontent.com/TelegaVPN/free-vpn-keys/main/sub/v2raytun/all.txt
+https://raw.githubusercontent.com/alireza786786/TELEGRAM-_PROXY/main/proxy_hub/sent_proxies.txt

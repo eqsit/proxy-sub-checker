@@ -1,0 +1,14 @@
+# Proxy Sub RU
+
+Go-чекер собирает публичные списки на Vyrex и публикует только прокси, через которые Telegram DC 2 ответил на `help.getConfig`. `check_ms` включает открытие транспорта и ответ Telegram. Для WebProxy checker читает конфигурацию моста из HTML и открывает HTTPS или WebSocket самостоятельно. JavaScript страницы не исполняется.
+
+[Список](https://eqsit.github.io/proxy-sub-checker/) · [JSON](https://raw.githubusercontent.com/eqsit/proxy-sub-checker/feed/proxies.json) · [Плагин](https://github.com/eqsit/proxy-sub-checker/blob/main/proxy_sub.plugin)
+
+`systemd` запускает проверку каждые 5 минут. Лимит составляет 160 кандидатов из `sources.txt` за прогон, максимум 12 WebProxy. Работают до четырёх MTProto-проверок и одной WebProxy-проверки одновременно. Отдельный `oneshot` отправляет снимок в ветку `feed` через ключ репозитория. Плагин и веб-страница скрывают записи старше 20 минут. При ошибке загрузки плагин сохраняет предыдущий список.
+
+```sh
+CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o checker .
+./checker -sources sources.txt -output /tmp/proxy-check.json -limit 16 -workers 2 -sample
+```
+
+На сервере файлы приложения лежат в `/opt/proxy-sub-checker`. Для запуска нужны отдельные системные пользователи `proxy-sub-checker` и `proxy-sub-publisher`, ключ в `/etc/proxy-sub-checker/deploy-key` и запись GitHub SSH host key в `/opt/proxy-sub-checker/github-known-hosts`. Юниты находятся в `deploy/`.
