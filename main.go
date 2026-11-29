@@ -65,6 +65,7 @@ type entry struct {
 	Via       string `json:"via,omitempty"`
 	Country   string `json:"country,omitempty"`
 	CheckMS   int64  `json:"check_ms"`
+	PingMS    int64  `json:"ping_ms"`
 	CheckedAt string `json:"checked_at"`
 }
 
@@ -365,25 +366,27 @@ func chooseCandidates(feeds [][]entry, previous []entry, limit, slot int) (mt, w
 	for index := range webPool {
 		add(webPool[(slot*maxWeb+index)%len(webPool)])
 	}
-	for _, p := range previous {
-		if len(mt)+len(web) >= limit/2 {
-			break
-		}
-		if p.Via == "" {
-			add(p)
-		}
-	}
 	// The first large feed gets a block of its own so successive cycles cover its entire list.
 	for _, feed := range feeds {
 		if len(feed) <= 40 {
 			continue
 		}
-		quota := limit / 3
+		quota := max(limit/3, limit-70)
 		start := (slot % ((len(feed) + quota - 1) / quota)) * quota
 		for _, p := range feed[start:min(start+quota, len(feed))] {
 			add(p)
 		}
 		break
+	}
+	reserve := min(limit/4, 60)
+	for _, p := range previous {
+		if reserve == 0 || len(mt)+len(web) >= limit {
+			break
+		}
+		if p.Via == "" && !seen[p.key()] {
+			add(p)
+			reserve--
+		}
 	}
 	for row := 0; len(mt)+len(web) < limit; row++ {
 		hasMore := false
@@ -415,7 +418,7 @@ func (t traceProbe) OnEvent(e mtproto.WireEvent) {
 	log.Printf("trace %s: %v (%v)", t.server, e.Type, e.Err)
 }
 
-func telegramCheck(ctx context.Context, p entry, dial dcs.DialFunc, storage session.Storage) error {
+func telegramCheck(ctx context.Context, p entry, dial dcs.DialFunc, storage session.Storage, ping *int64) error {
 	secret, err := decodeSecret(p.Secret)
 	if err != nil {
 		return err
@@ -443,11 +446,16 @@ func telegramCheck(ctx context.Context, p entry, dial dcs.DialFunc, storage sess
 		opts.WireTracer = traceProbe{p.Server}
 	}
 	client := telegram.NewClient(2040, "", opts)
-	return client.Run(ctx, func(context.Context) error {
+	return client.Run(ctx, func(ctx context.Context) error {
 		cfg := client.Config()
 		if cfg.ThisDC != 2 || cfg.TestMode || len(cfg.DCOptions) == 0 {
 			return errors.New("invalid Telegram config response")
 		}
+		started := time.Now()
+		if err := client.Ping(ctx); err != nil {
+			return err
+		}
+		*ping = time.Since(started).Milliseconds()
 		return nil
 	})
 }
@@ -512,16 +520,17 @@ func filterOut(entries []entry, key string) []entry {
 func run() error {
 	sources := flag.String("sources", "sources.txt", "ordered list of feed URLs, one per line")
 	output := flag.String("output", "proxies.json", "destination JSON")
-	limit := flag.Int("limit", 160, "maximum candidates per cycle")
+	limit := flag.Int("limit", 1000, "maximum candidates per cycle")
 	workers := flag.Int("workers", 8, "maximum concurrent MTProto checks")
 	webWorkers := flag.Int("web-workers", 2, "maximum concurrent WebProxy checks")
+	countryPath := flag.String("geoip", "", "path for local country database")
 	sessionPath := flag.String("session", "", "path for accountless Telegram DC session cache")
 	mtTimeout := flag.Duration("mt-timeout", 6*time.Second, "maximum duration of an MTProto probe")
 	webTimeout := flag.Duration("web-timeout", 12*time.Second, "maximum duration of a WebProxy probe")
 	webOnly := flag.Bool("web-only", false, "check only WebProxy candidates for diagnostics")
 	sample := flag.Bool("sample", false, "log detailed diagnostic probe errors")
 	flag.Parse()
-	if *limit < 4 || *limit > 200 || *workers < 1 || *workers > 12 || *webWorkers < 1 || *webWorkers > 3 || *mtTimeout < time.Second || *mtTimeout > 45*time.Second || *webTimeout < time.Second || *webTimeout > 45*time.Second {
+	if *limit < 4 || *limit > 1200 || *workers < 1 || *workers > 12 || *webWorkers < 1 || *webWorkers > 3 || *mtTimeout < time.Second || *mtTimeout > 45*time.Second || *webTimeout < time.Second || *webTimeout > 45*time.Second {
 		return errors.New("invalid limit or worker count")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -541,6 +550,10 @@ func run() error {
 	}
 	if len(urls) == 0 || len(urls) > 12 {
 		return errors.New("configure 1–12 public feeds")
+	}
+	db := countryDB(ctx, *countryPath)
+	if db != nil {
+		defer db.Close()
 	}
 	mt, web := collect(ctx, urls, *limit, *output)
 	if *webOnly {
@@ -562,12 +575,22 @@ func run() error {
 	check := func(parent context.Context, p entry, storage session.Storage, timeout time.Duration) bool {
 		probe, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
-		dial := publicDial
+		var endpoint atomic.Pointer[netip.Addr]
+		var dial dcs.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := publicDial(ctx, network, address)
+			if err == nil {
+				if remote, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+					ip := remote.AddrPort().Addr()
+					endpoint.CompareAndSwap(nil, &ip)
+				}
+			}
+			return conn, err
+		}
 		if p.Via != "" {
-			dial = webDial(probe, p, &p.Via)
+			dial = webDial(probe, p, &p.Via, dial)
 		}
 		start := time.Now()
-		if err := telegramCheck(probe, p, dial, storage); err != nil {
+		if err := telegramCheck(probe, p, dial, storage, &p.PingMS); err != nil {
 			if tgerr.Is(err, "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "AUTH_KEY_DUPLICATED") {
 				invalidKey.Store(true)
 			}
@@ -577,6 +600,11 @@ func run() error {
 			return false
 		}
 		p.CheckMS = time.Since(start).Milliseconds()
+		if ip := endpoint.Load(); ip != nil {
+			if code := lookupCountry(db, *ip); code != "" {
+				p.Country = code
+			}
+		}
 		p.CheckedAt = time.Now().UTC().Format(time.RFC3339)
 		mu.Lock()
 		working = append(working, p)
@@ -650,10 +678,13 @@ func run() error {
 	}
 
 	sort.Slice(working, func(i, j int) bool {
-		if working[i].CheckMS == working[j].CheckMS {
-			return working[i].key() < working[j].key()
+		if working[i].PingMS != working[j].PingMS {
+			return working[i].PingMS < working[j].PingMS
 		}
-		return working[i].CheckMS < working[j].CheckMS
+		if working[i].CheckMS != working[j].CheckMS {
+			return working[i].CheckMS < working[j].CheckMS
+		}
+		return working[i].key() < working[j].key()
 	})
 	data, err := json.MarshalIndent(working, "", "  ")
 	if err != nil {

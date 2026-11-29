@@ -2,7 +2,7 @@
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Прокси Telegram · проверка из РФ</title>
+<title>Прокси Telegram · проверка доступности</title>
 <style>
   :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
   body { max-width: 52rem; margin: 3rem auto; padding: 0 1rem; }
@@ -16,12 +16,14 @@
 <h1>Прокси Telegram</h1>
 <p id="status" role="status">Загружаем список…</p>
 <nav><a href="https://raw.githubusercontent.com/eqsit/proxy-sub-checker/refs/heads/feed/proxies.json">JSON</a><a href="https://raw.githubusercontent.com/eqsit/proxy-sub-checker/main/proxy_sub.plugin" download>Плагин exteraGram</a></nav>
-<table hidden><thead><tr><th>Прокси</th><th>Транспорт</th><th>Время проверки</th></tr></thead><tbody></tbody></table>
+<table hidden><thead><tr><th>Прокси</th><th>Страна</th><th>Протокол</th><th>Пинг</th></tr></thead><tbody></tbody></table>
+<p><small>Страны по IP определяются по данным <a href="https://db-ip.com/">DB-IP</a>.</small></p>
 <script type="module">
 const url = 'https://raw.githubusercontent.com/eqsit/proxy-sub-checker/refs/heads/feed/proxies.json';
 const status = document.querySelector('#status');
 const table = document.querySelector('table');
 const body = document.querySelector('tbody');
+const countries = new Intl.DisplayNames(['ru'], {type: 'region'});
 async function renew() {
   try {
     const response = await fetch(url, {cache: 'no-store'});
@@ -39,11 +41,12 @@ async function renew() {
       link.textContent = row.port ? `${row.server}:${row.port}` : row.server;
       const tr = body.insertRow();
       tr.insertCell().append(link);
+      tr.insertCell().textContent = /^[A-Z]{2}$/.test(row.country || '') ? countries.of(row.country) : '—';
       tr.insertCell().textContent = row.via === 'web' ? 'WebProxy' : (row.via || 'MTProto');
-      tr.insertCell().textContent = `${row.check_ms} мс`;
+      tr.insertCell().textContent = `${row.ping_ms ?? row.check_ms} мс`;
     }
     table.hidden = entries.length === 0;
-    status.textContent = entries.length ? `Проверено с Vyrex в РФ · ${entries.length} доступно` : 'В свежем списке нет доступных прокси.';
+    status.textContent = entries.length ? `Проверено на Vyrex · ${entries.length} доступно` : 'В свежем списке нет доступных прокси.';
   } catch {
     table.hidden = true;
     status.textContent = 'Список временно недоступен.';

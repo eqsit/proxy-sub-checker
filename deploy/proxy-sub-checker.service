@@ -10,7 +10,7 @@ User=proxy-sub-checker
 Group=proxy-sub-checker
 StateDirectory=proxy-sub-checker
 StateDirectoryMode=0755
-ExecStart=/opt/proxy-sub-checker/checker -sources /opt/proxy-sub-checker/sources.txt -output /var/lib/proxy-sub-checker/proxies.json -limit 200 -workers 8 -web-workers 2 -session /var/lib/proxy-sub-checker/telegram-session.json
+ExecStart=/opt/proxy-sub-checker/checker -sources /opt/proxy-sub-checker/sources.txt -output /var/lib/proxy-sub-checker/proxies.json -limit 1000 -workers 8 -web-workers 2 -session /var/lib/proxy-sub-checker/telegram-session.json -geoip /var/lib/proxy-sub-checker/country.mmdb
 Environment=GOMAXPROCS=1 GOMEMLIMIT=32MiB
 TimeoutStartSec=250
 CPUQuota=20%

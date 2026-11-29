@@ -105,7 +105,7 @@ func (c *webCarrier) request(ctx context.Context, method, path, token string, da
 	return c.public.Do(req)
 }
 
-func openWeb(ctx context.Context, p entry) (c *webCarrier, err error) {
+func openWeb(ctx context.Context, p entry, dial dcs.DialFunc) (c *webCarrier, err error) {
 	secret, err := decodeSecret(p.Secret)
 	if err != nil {
 		return nil, err
@@ -114,7 +114,7 @@ func openWeb(ctx context.Context, p entry) (c *webCarrier, err error) {
 	if err != nil {
 		return nil, err
 	}
-	c = &webCarrier{public: &http.Client{Transport: &http.Transport{DialContext: publicDial, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 2}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, sequence: 1, cursor: "0"}
+	c = &webCarrier{public: &http.Client{Transport: &http.Transport{DialContext: dial, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 2}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, sequence: 1, cursor: "0"}
 	carrier := c
 	defer func() {
 		if err != nil {
@@ -259,9 +259,9 @@ func (c *webCarrier) receive(ctx context.Context) ([]byte, error) {
 	}
 }
 
-func webDial(probe context.Context, p entry, mode *string) dcs.DialFunc {
+func webDial(probe context.Context, p entry, mode *string, dial dcs.DialFunc) dcs.DialFunc {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
-		carrier, err := openWeb(ctx, p)
+		carrier, err := openWeb(ctx, p, dial)
 		if err != nil {
 			return nil, err
 		}
