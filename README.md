@@ -2,9 +2,9 @@
 
 Go-чекер собирает публичные списки на Vyrex и публикует только прокси, через которые Telegram DC 2 ответил на `help.getConfig`. `check_ms` включает открытие транспорта и ответ Telegram. Для WebProxy checker читает конфигурацию моста из HTML и открывает HTTPS или WebSocket самостоятельно. JavaScript страницы не исполняется.
 
-[Список](https://eqsit.github.io/proxy-sub-checker/) · [JSON](https://raw.githubusercontent.com/eqsit/proxy-sub-checker/feed/proxies.json) · [Плагин](https://github.com/eqsit/proxy-sub-checker/blob/main/proxy_sub.plugin)
+[Список](https://eqsit.github.io/proxy-sub-checker/) · [JSON](https://raw.githubusercontent.com/eqsit/proxy-sub-checker/refs/heads/feed/proxies.json) · [Плагин](https://github.com/eqsit/proxy-sub-checker/blob/main/proxy_sub.plugin)
 
-`systemd` запускает проверку каждые 5 минут. Лимит составляет 160 кандидатов из `sources.txt` за прогон, максимум 12 WebProxy. Работают до четырёх MTProto-проверок и одной WebProxy-проверки одновременно. Отдельный `oneshot` отправляет снимок в ветку `feed` через ключ репозитория. Плагин и веб-страница скрывают записи старше 20 минут. При ошибке загрузки плагин сохраняет предыдущий список.
+`systemd` запускает проверку каждые 5 минут. Лимит составляет 200 кандидатов из `sources.txt` за прогон, максимум 12 WebProxy. Работают до восьми MTProto-проверок и двух WebProxy-проверок одновременно. Небольшие источники проверяются целиком, большие проходят по очереди. Ключ дата-центра Telegram хранится локально с правами `0600` и используется для новых соединений. Общий лимит трафика приложения — 800 кБ/с. Отдельный `oneshot` отправляет снимок в ветку `feed` через ключ репозитория. Плагин и веб-страница скрывают записи старше 20 минут. При ошибке загрузки плагин сохраняет предыдущий список.
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o checker .

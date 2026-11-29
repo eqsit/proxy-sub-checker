@@ -259,17 +259,18 @@ func (c *webCarrier) receive(ctx context.Context) ([]byte, error) {
 	}
 }
 
-func webDial(p entry) dcs.DialFunc {
+func webDial(probe context.Context, p entry, mode *string) dcs.DialFunc {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		carrier, err := openWeb(ctx, p)
 		if err != nil {
 			return nil, err
 		}
+		*mode = carrier.mode
 		client, tunnel := net.Pipe()
 		if deadline, ok := ctx.Deadline(); ok {
 			tunnel.SetDeadline(deadline)
 		}
-		go func() { defer carrier.close(); defer tunnel.Close(); carrier.transfer(ctx, tunnel) }()
+		go func() { defer carrier.close(); defer tunnel.Close(); carrier.transfer(probe, tunnel) }()
 		return client, nil
 	}
 }

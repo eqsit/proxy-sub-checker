@@ -28,7 +28,7 @@ __icon__ = "OliverEmoji/21"
 __requirements__ = "babel"
 __category__ = "tools"
 
-_SOURCE = "https://raw.githubusercontent.com/eqsit/proxy-sub-checker/feed/proxies.json"
+_SOURCE = "https://raw.githubusercontent.com/eqsit/proxy-sub-checker/refs/heads/feed/proxies.json"
 _MANAGED_KEY = "managed_proxy_ids"
 _MAX_AGE_SECONDS = 20 * 60
 
@@ -221,7 +221,8 @@ class ProxyManagerPlugin(BasePlugin):
 
     def _load_entries(self):
         try:
-            with urllib.request.urlopen(_SOURCE, timeout=8) as resp:
+            request = urllib.request.Request(_SOURCE, headers={"Cache-Control": "no-cache"})
+            with urllib.request.urlopen(request, timeout=8) as resp:
                 body = resp.read(1_048_577)
             if len(body) > 1_048_576:
                 raise ValueError("feed too large")

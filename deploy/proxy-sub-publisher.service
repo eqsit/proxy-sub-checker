@@ -10,6 +10,7 @@ Group=proxy-sub-publisher
 StateDirectory=proxy-sub-publisher
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/proxy-sub-publisher
+Environment=HOME=/var/lib/proxy-sub-publisher
 LoadCredential=deploy-key:/etc/proxy-sub-checker/deploy-key
 ExecStart=/opt/proxy-sub-checker/publish
 TimeoutStartSec=45

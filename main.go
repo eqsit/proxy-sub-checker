@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -18,20 +19,37 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/cenkalti/backoff/v4"
+	"github.com/gotd/td/mtproto"
 	"github.com/gotd/td/mtproxy"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/dcs"
+	"github.com/gotd/td/tgerr"
+	"golang.org/x/time/rate"
 )
 
 const maxFeedBytes = 2 << 20
+
+var localIPs = func() map[netip.Addr]bool {
+	result := make(map[netip.Addr]bool)
+	interfaces, _ := net.InterfaceAddrs()
+	for _, address := range interfaces {
+		if prefix, err := netip.ParsePrefix(address.String()); err == nil {
+			result[prefix.Addr().Unmap()] = true
+		}
+	}
+	return result
+}()
 
 var forbiddenIPs = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
@@ -135,6 +153,8 @@ func parseLink(line string) (entry, bool) {
 	return normalize(p)
 }
 
+var htmlWebLink = regexp.MustCompile(`(?i)href=["'](tg://webproxy\?[^"'<>\s]+)["']`)
+
 func parseFeed(data []byte) []entry {
 	type record struct {
 		entry
@@ -175,12 +195,17 @@ func parseFeed(data []byte) []entry {
 			result = append(result, p)
 		}
 	}
+	for _, match := range htmlWebLink.FindAllSubmatch(data, 32) {
+		if p, ok := parseLink(html.UnescapeString(string(match[1]))); ok {
+			result = append(result, p)
+		}
+	}
 	return result
 }
 
 func publicIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || localIPs[ip] {
 		return false
 	}
 	for _, block := range forbiddenIPs {
@@ -189,6 +214,42 @@ func publicIP(ip netip.Addr) bool {
 		}
 	}
 	return true
+}
+
+// Share a byte budget across source downloads and both proxy transports.
+// The application allowance leaves room for TCP/TLS overhead below 10 Mbit/s.
+var networkBudget = rate.NewLimiter(800_000, 24<<10)
+
+const socketChunk = 8 << 10
+
+type limitedConn struct{ net.Conn }
+
+func (c limitedConn) Read(data []byte) (int, error) {
+	n, err := c.Conn.Read(data[:min(len(data), socketChunk)])
+	if n > 0 {
+		_ = networkBudget.WaitN(context.Background(), n)
+	}
+	return n, err
+}
+
+func (c limitedConn) Write(data []byte) (int, error) {
+	written := 0
+	for len(data) > 0 {
+		chunk := data[:min(len(data), socketChunk)]
+		if err := networkBudget.WaitN(context.Background(), len(chunk)); err != nil {
+			return written, err
+		}
+		n, err := c.Conn.Write(chunk)
+		written += n
+		if err != nil {
+			return written, err
+		}
+		if n != len(chunk) {
+			return written, io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return written, nil
 }
 
 func publicDial(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -208,7 +269,10 @@ func publicDial(ctx context.Context, network, addr string) (net.Conn, error) {
 		}
 		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		if err == nil {
-			return conn, nil
+			if tcp, ok := conn.(*net.TCPConn); ok {
+				_ = tcp.SetReadBuffer(16 << 10)
+			}
+			return limitedConn{Conn: conn}, nil
 		}
 		lastErr = err
 	}
@@ -220,8 +284,15 @@ func collect(ctx context.Context, urls []string, max int, output string) (mt, we
 	defer client.CloseIdleConnections()
 	feeds := make([][]entry, len(urls))
 	var wg sync.WaitGroup
+	downloads := make(chan struct{}, 3)
 	for i, source := range urls {
 		wg.Go(func() {
+			select {
+			case downloads <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-downloads }()
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 			if err != nil {
 				return
@@ -246,37 +317,75 @@ func collect(ctx context.Context, urls []string, max int, output string) (mt, we
 		})
 	}
 	wg.Wait()
-	seen := make(map[string]bool)
-	maxWeb := min(12, max/4)
-	// Recheck published candidates first, then fill the budget round-robin across the feeds.
+	var previous []entry
 	if data, err := os.ReadFile(output); err == nil {
-		var previous []entry
-		if json.Unmarshal(data, &previous) == nil {
-			seenInFeeds := make(map[string]bool)
-			for _, feed := range feeds {
-				for _, p := range feed {
-					seenInFeeds[p.key()] = true
-				}
-			}
-			sort.SliceStable(previous, func(i, j int) bool { return previous[i].CheckMS < previous[j].CheckMS })
-			for _, p := range previous {
-				if !seenInFeeds[p.key()] || seen[p.key()] {
-					continue
-				}
-				if p.Via == "" && len(mt) < max*3/4 {
-					mt = append(mt, p)
-					seen[p.key()] = true
-				}
-				if p.Via != "" && len(web) < maxWeb {
-					web = append(web, p)
-					seen[p.key()] = true
-				}
+		_ = json.Unmarshal(data, &previous)
+	}
+	return chooseCandidates(feeds, previous, max, int(time.Now().UTC().Unix()/300))
+}
+
+func chooseCandidates(feeds [][]entry, previous []entry, limit, slot int) (mt, web []entry) {
+	seen := make(map[string]bool)
+	maxWeb := min(12, limit/4)
+	var webPool []entry
+	for _, feed := range feeds {
+		for _, p := range feed {
+			if p.Via != "" {
+				webPool = append(webPool, p)
 			}
 		}
 	}
-	// Keep short feeds in priority order and rotate longer feeds across runs.
-	slot := int(time.Now().UTC().Unix() / 300)
-	for row := 0; len(mt)+len(web) < max; row++ {
+	add := func(p entry) {
+		if len(mt)+len(web) >= limit || seen[p.key()] {
+			return
+		}
+		if p.Via != "" {
+			if len(web) >= maxWeb {
+				return
+			}
+			web = append(web, p)
+		} else {
+			mt = append(mt, p)
+		}
+		seen[p.key()] = true
+	}
+	// Short lists remain fully represented even when the previous feed is large.
+	for _, feed := range feeds {
+		if len(feed) <= 24 {
+			for _, p := range feed {
+				add(p)
+			}
+		}
+	}
+	for _, p := range previous {
+		if p.Via != "" {
+			add(p)
+		}
+	}
+	for index := range webPool {
+		add(webPool[(slot*maxWeb+index)%len(webPool)])
+	}
+	for _, p := range previous {
+		if len(mt)+len(web) >= limit/2 {
+			break
+		}
+		if p.Via == "" {
+			add(p)
+		}
+	}
+	// The first large feed gets a block of its own so successive cycles cover its entire list.
+	for _, feed := range feeds {
+		if len(feed) <= 40 {
+			continue
+		}
+		quota := limit / 3
+		start := (slot % ((len(feed) + quota - 1) / quota)) * quota
+		for _, p := range feed[start:min(start+quota, len(feed))] {
+			add(p)
+		}
+		break
+	}
+	for row := 0; len(mt)+len(web) < limit; row++ {
 		hasMore := false
 		for _, feed := range feeds {
 			if row >= len(feed) {
@@ -285,21 +394,11 @@ func collect(ctx context.Context, urls []string, max int, output string) (mt, we
 			hasMore = true
 			offset := 0
 			if len(feed) > 40 {
-				offset = (slot * 13) % len(feed)
+				offset = slot * (limit / 4) % len(feed)
 			}
 			p := feed[(offset+row)%len(feed)]
-			key := p.key()
-			if seen[key] || (p.Via != "" && len(web) >= maxWeb) {
-				continue
-			}
 			if p.Via == "" {
-				mt = append(mt, p)
-			} else {
-				web = append(web, p)
-			}
-			seen[key] = true
-			if len(mt)+len(web) >= max {
-				break
+				add(p)
 			}
 		}
 		if !hasMore {
@@ -307,6 +406,13 @@ func collect(ctx context.Context, urls []string, max int, output string) (mt, we
 		}
 	}
 	return mt, web
+}
+
+type traceProbe struct{ server string }
+
+func (traceProbe) OnMessage(mtproto.WireMessage, []byte) {}
+func (t traceProbe) OnEvent(e mtproto.WireEvent) {
+	log.Printf("trace %s: %v (%v)", t.server, e.Type, e.Err)
 }
 
 func telegramCheck(ctx context.Context, p entry, dial dcs.DialFunc, storage session.Storage) error {
@@ -329,17 +435,24 @@ func telegramCheck(ctx context.Context, p entry, dial dcs.DialFunc, storage sess
 	if err != nil {
 		return err
 	}
-	client := telegram.NewClient(2040, "", telegram.Options{DC: 2, Resolver: resolver, NoUpdates: true, SessionStorage: storage})
-	return client.Run(ctx, func(ctx context.Context) error {
-		cfg, err := client.API().HelpGetConfig(ctx)
-		if err == nil && (cfg.ThisDC != 2 || cfg.TestMode || len(cfg.DCOptions) == 0) {
+	opts := telegram.Options{
+		DC: 2, Resolver: resolver, NoUpdates: true, SessionStorage: storage,
+		ReconnectionBackoff: func() backoff.BackOff { return &backoff.StopBackOff{} },
+	}
+	if os.Getenv("PROXY_SUB_DEBUG") == "1" {
+		opts.WireTracer = traceProbe{p.Server}
+	}
+	client := telegram.NewClient(2040, "", opts)
+	return client.Run(ctx, func(context.Context) error {
+		cfg := client.Config()
+		if cfg.ThisDC != 2 || cfg.TestMode || len(cfg.DCOptions) == 0 {
 			return errors.New("invalid Telegram config response")
 		}
-		return err
+		return nil
 	})
 }
 
-func writeAtomic(path string, data []byte) error {
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	output, err := os.CreateTemp(filepath.Dir(path), ".proxy-feed-*")
 	if err != nil {
 		return err
@@ -349,7 +462,7 @@ func writeAtomic(path string, data []byte) error {
 		output.Close()
 		return err
 	}
-	if err = output.Chmod(0644); err != nil {
+	if err = output.Chmod(mode); err != nil {
 		output.Close()
 		return err
 	}
@@ -363,21 +476,52 @@ func writeAtomic(path string, data []byte) error {
 	return os.Rename(output.Name(), path)
 }
 
+func loadCache(ctx context.Context, path string) (*session.StorageMemory, error) {
+	storage := &session.StorageMemory{}
+	if path == "" {
+		return storage, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return storage, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return storage, nil
+	}
+	return storage, storage.StoreSession(ctx, data)
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
 }
 
+func filterOut(entries []entry, key string) []entry {
+	for i, p := range entries {
+		if p.key() == key {
+			return append(entries[:i:i], entries[i+1:]...)
+		}
+	}
+	return entries
+}
+
 func run() error {
 	sources := flag.String("sources", "sources.txt", "ordered list of feed URLs, one per line")
 	output := flag.String("output", "proxies.json", "destination JSON")
 	limit := flag.Int("limit", 160, "maximum candidates per cycle")
-	workers := flag.Int("workers", 4, "maximum concurrent MTProto checks")
+	workers := flag.Int("workers", 8, "maximum concurrent MTProto checks")
+	webWorkers := flag.Int("web-workers", 2, "maximum concurrent WebProxy checks")
+	sessionPath := flag.String("session", "", "path for accountless Telegram DC session cache")
+	mtTimeout := flag.Duration("mt-timeout", 6*time.Second, "maximum duration of an MTProto probe")
+	webTimeout := flag.Duration("web-timeout", 12*time.Second, "maximum duration of a WebProxy probe")
 	webOnly := flag.Bool("web-only", false, "check only WebProxy candidates for diagnostics")
 	sample := flag.Bool("sample", false, "log detailed diagnostic probe errors")
 	flag.Parse()
-	if *limit < 4 || *limit > 200 || *workers < 1 || *workers > 8 {
+	if *limit < 4 || *limit > 200 || *workers < 1 || *workers > 12 || *webWorkers < 1 || *webWorkers > 3 || *mtTimeout < time.Second || *mtTimeout > 45*time.Second || *webTimeout < time.Second || *webTimeout > 45*time.Second {
 		return errors.New("invalid limit or worker count")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -407,23 +551,52 @@ func run() error {
 	}
 	log.Printf("checking %d MTProto and %d WebProxy candidates", len(mt), len(web))
 	working := make([]entry, 0, len(mt)+len(web))
+	storage, err := loadCache(ctx, *sessionPath)
+	if err != nil {
+		return err
+	}
+	var invalidKey atomic.Bool
+	total := len(mt) + len(web)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	check := func(parent context.Context, p entry, dial dcs.DialFunc, timeout time.Duration) {
+	check := func(parent context.Context, p entry, storage session.Storage, timeout time.Duration) bool {
 		probe, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
+		dial := publicDial
+		if p.Via != "" {
+			dial = webDial(probe, p, &p.Via)
+		}
 		start := time.Now()
-		if err := telegramCheck(probe, p, dial, &session.StorageMemory{}); err != nil {
+		if err := telegramCheck(probe, p, dial, storage); err != nil {
+			if tgerr.Is(err, "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "AUTH_KEY_DUPLICATED") {
+				invalidKey.Store(true)
+			}
 			if *sample {
 				log.Printf("%s (%s): %s", p.Server, p.Via, strings.ReplaceAll(err.Error(), p.Secret, "[redacted]"))
 			}
-			return
+			return false
 		}
 		p.CheckMS = time.Since(start).Milliseconds()
 		p.CheckedAt = time.Now().UTC().Format(time.RFC3339)
 		mu.Lock()
 		working = append(working, p)
 		mu.Unlock()
+		return true
+	}
+	if _, err := storage.LoadSession(ctx); errors.Is(err, session.ErrNotFound) {
+		// A fresh DC key costs several round trips and modular exponentiations.
+		// Bootstrap serially, then reuse the accountless key for independent connections.
+		bootstrap := append(append([]entry(nil), web[:min(1, len(web))]...), mt[:min(3, len(mt))]...)
+		for _, p := range bootstrap {
+			if check(ctx, p, storage, 35*time.Second) {
+				break
+			}
+		}
+		if len(working) > 0 {
+			key := working[0].key()
+			mt = filterOut(mt, key)
+			web = filterOut(web, key)
+		}
 	}
 	jobs := make(chan entry, len(mt))
 	for _, p := range mt {
@@ -436,25 +609,45 @@ func run() error {
 				if ctx.Err() != nil {
 					return
 				}
-				check(ctx, p, publicDial, 6*time.Second)
+				check(ctx, p, storage, *mtTimeout)
 			}
 		})
 	}
-	if len(web) > 0 {
+	webJobs := make(chan entry, len(web))
+	for _, p := range web {
+		webJobs <- p
+	}
+	close(webJobs)
+	for range min(*webWorkers, len(web)) {
 		wg.Go(func() {
-			for _, p := range web {
+			for p := range webJobs {
 				if ctx.Err() != nil {
 					return
 				}
-				check(ctx, p, webDial(p), 12*time.Second)
+				check(ctx, p, storage, *webTimeout)
 			}
 		})
 	}
 	wg.Wait()
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.Canceled) {
 		return ctx.Err()
 	}
-	log.Printf("verified %d of %d", len(working), len(mt)+len(web))
+	if ctx.Err() != nil {
+		log.Print("cycle time budget exhausted")
+	}
+	log.Printf("verified %d of %d", len(working), total)
+	if *sessionPath != "" {
+		if len(working) == 0 && invalidKey.Load() {
+			if err := os.Remove(*sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			log.Print("Telegram DC key was invalid; next cycle will generate a new key")
+		} else if data, err := storage.LoadSession(ctx); err == nil {
+			if err = writeAtomic(*sessionPath, data, 0600); err != nil {
+				return err
+			}
+		}
+	}
 
 	sort.Slice(working, func(i, j int) bool {
 		if working[i].CheckMS == working[j].CheckMS {
@@ -466,5 +659,5 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(*output, append(data, '\n'))
+	return writeAtomic(*output, append(data, '\n'), 0644)
 }

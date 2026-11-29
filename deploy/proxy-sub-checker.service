@@ -10,12 +10,13 @@ User=proxy-sub-checker
 Group=proxy-sub-checker
 StateDirectory=proxy-sub-checker
 StateDirectoryMode=0755
-ExecStart=/opt/proxy-sub-checker/checker -sources /opt/proxy-sub-checker/sources.txt -output /var/lib/proxy-sub-checker/proxies.json -limit 160 -workers 4
+ExecStart=/opt/proxy-sub-checker/checker -sources /opt/proxy-sub-checker/sources.txt -output /var/lib/proxy-sub-checker/proxies.json -limit 200 -workers 8 -web-workers 2 -session /var/lib/proxy-sub-checker/telegram-session.json
 Environment=GOMAXPROCS=1 GOMEMLIMIT=32MiB
 TimeoutStartSec=250
 CPUQuota=20%
 CPUWeight=10
 IOWeight=10
+IPAccounting=yes
 Nice=15
 MemoryHigh=56M
 MemoryMax=96M

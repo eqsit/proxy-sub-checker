@@ -1,5 +1,6 @@
 https://raw.githubusercontent.com/theakres/Proxy/main/proxies.json
 https://vnespiska.win/api/proxies-ru.json
+https://vnespiska.win/proxy/
 https://raw.githubusercontent.com/Chumbayoumba/free-telegram-proxy-russia-2026/main/mtproto.json
 https://raw.githubusercontent.com/tgmtproxy/mtproxy/main/proxies.json
 https://raw.githubusercontent.com/ALIILAPRO/MTProtoProxy/main/mtproto.txt
