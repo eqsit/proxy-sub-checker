@@ -5,7 +5,6 @@ import os
 import time
 from threading import RLock, Timer
 import urllib.request
-from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from android.net import Uri
@@ -21,20 +20,21 @@ from ui.settings import Header, Selector, Switch, Text
 
 __id__ = "proxy_sub_ru"
 __name__ = "Proxy Sub RU"
-__description__ = "Загружает списки прокси MTProto и WebProxy из удалённого источника и добавляет их в клиент.\n\nВозможности:\n • Фильтры по протоколу, стране и пингу\n • Автообновление раз в сутки\n • Экспорт прокси (MTProto, WebProxy, SOCKS) в Избранное сообщением или файлом"
+__description__ = "Загружает списки прокси MTProto и WebProxy из списков theakres и Chumbayoumba и добавляет их в клиент.\n\nВозможности:\n • Фильтры по протоколу и стране\n • Автообновление каждые 3 часа\n • Экспорт прокси (MTProto, WebProxy, SOCKS) в Избранное сообщением или файлом"
 __author__ = "@akresik"
-__version__ = "4.3.0"
+__version__ = "4.4.0"
 __min_version__ = "13.1.1"
 __icon__ = "OliverEmoji/21"
 __requirements__ = "babel"
 __category__ = "tools"
 
-_SOURCE = "https://raw.githubusercontent.com/eqsit/proxy-sub-checker/refs/heads/feed/proxies.json"
+_SOURCES = (
+    ("theakres", "https://raw.githubusercontent.com/theakres/Proxy/main/proxies.json"),
+    ("Chumbayoumba", "https://raw.githubusercontent.com/Chumbayoumba/free-telegram-proxy-russia-2026/main/mtproto.json"),
+)
 _MANAGED_KEY = "managed_proxy_ids"
-_MAX_AGE_SECONDS = 20 * 60
-_AUTO_INTERVAL = 24 * 60 * 60
+_AUTO_INTERVAL = 3 * 60 * 60
 _AUTO_RETRY = 60 * 60
-_PING_LIMITS = (10, 25, 50, 100)
 _PROTOCOL_OPTIONS = (
     ("mtproto_faketls", "FakeTLS", "MTProto"),
     ("mtproto_padding", "Padding", "MTProto"),
@@ -114,14 +114,6 @@ def _country_name(code):
         return code
 
 
-def _ping_value(entry):
-    for name in ("ping_ms", "check_ms"):
-        value = entry.get(name)
-        if type(value) is int and value >= 0:
-            return value
-    return float("inf")
-
-
 def _country_sorted():
     items = [(code, cnt, _country_name(code)) for code, cnt in (_COUNTRIES or {}).items()]
     items.sort(key=lambda x: (-x[1], x[2].lower()))
@@ -170,8 +162,11 @@ class ProxyManagerPlugin(BasePlugin):
         self._active = True
         if not self.get_setting("auto_started_at", 0):
             self.set_setting("auto_started_at", time.time())
+        if self.get_setting("fetch_mode", 0) not in (0, 1):
+            self.set_setting("fetch_mode", 0)
+            self.set_setting("filter_enabled", False)
         self._schedule_auto()
-        if self._filter_on() and self.get_setting("fetch_mode", 0) != 2:
+        if self._filter_on():
             run_on_queue(self._do_fetch_stats, PLUGINS_QUEUE)
 
     def on_plugin_unload(self):
@@ -236,17 +231,13 @@ class ProxyManagerPlugin(BasePlugin):
         ]
         if self._filter_on():
             rows.append(Selector(key="fetch_mode", text="Способ получения", icon="msg_list", default=0,
-                                 items=["Протокол", "Страна", "Пинг"],
+                                 items=["Протокол", "Страна"],
                                  on_change=lambda value: self.set_setting("fetch_mode_reload", value, reload_settings=True)))
-            if self.get_setting("fetch_mode", 0) == 2:
-                rows.append(Selector(key="ping_limit", text="Сколько прокси импортировать", default=1,
-                                     items=[str(count) for count in _PING_LIMITS]))
-            else:
-                rows.append(Text(text="Обновить страны и протоколы", icon="msg_retry",
-                                 on_click=lambda view: self._fetch_stats()))
-                rows.extend(self._stats_settings())
+            rows.append(Text(text="Обновить страны и протоколы", icon="msg_retry",
+                             on_click=lambda view: self._fetch_stats()))
+            rows.extend(self._stats_settings())
         rows.extend([
-            Switch(key="auto_import", text="Автоимпорт раз в сутки", icon="msg_download", default=True,
+            Switch(key="auto_import", text="Автоимпорт каждые 3 часа", icon="msg_download", default=True,
                    on_change=lambda value: run_on_queue(self._schedule_auto, PLUGINS_QUEUE)),
             Header(text="Действия"),
             Text(text="Обновить список прокси", icon="msg_download", on_click=lambda view: self._fetch_proxies()),
@@ -294,29 +285,25 @@ class ProxyManagerPlugin(BasePlugin):
                 or self.get_setting(_proto_setting_key(p), False))
 
     def _load_entries(self):
-        try:
-            request = urllib.request.Request(_SOURCE, headers={"Cache-Control": "no-cache"})
-            with urllib.request.urlopen(request, timeout=8) as resp:
-                body = resp.read(1_048_577)
-            if len(body) > 1_048_576:
-                raise ValueError("feed too large")
-            entries = json.loads(body)
-            if not isinstance(entries, list):
-                raise ValueError("invalid feed format")
-            now = datetime.now(timezone.utc)
-            fresh = []
-            for entry in entries:
-                if _parse_entry(entry) is None:
-                    raise ValueError("invalid feed entry")
-                checked = datetime.fromisoformat(entry["checked_at"].replace("Z", "+00:00"))
-                age = (now - checked).total_seconds()
-                if not -120 <= age <= _MAX_AGE_SECONDS:
-                    raise ValueError("feed is outdated")
-                fresh.append(entry)
-            return fresh
-        except Exception as e:
-            log(f"[PS] source failed: {e}")
-        return None
+        entries = []
+        failed = []
+        for name, url in _SOURCES:
+            try:
+                request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+                with urllib.request.urlopen(request, timeout=8) as response:
+                    body = response.read(1_048_577)
+                if len(body) > 1_048_576:
+                    raise ValueError("feed too large")
+                data = json.loads(body)
+                if name == "Chumbayoumba" and isinstance(data, dict):
+                    data = data.get("proxies")
+                if not isinstance(data, list) or any(_parse_entry(entry) is None for entry in data):
+                    raise ValueError("invalid proxy list")
+                entries.extend(data)
+            except Exception as error:
+                log(f"[PS] {name}: {type(error).__name__}")
+                failed.append(name)
+        return entries, failed
 
     def _fetch_stats(self):
         BulletinHelper.show_info("Загружаем списки протоколов и стран…")
@@ -338,9 +325,9 @@ class ProxyManagerPlugin(BasePlugin):
         run_on_ui_thread(done)
 
     def _do_fetch_stats(self):
-        entries = self._load_entries()
-        if entries is None:
-            return run_on_ui_thread(lambda: self.notify("Не удалось загрузить списки из источника", "error"))
+        entries, failed = self._load_entries()
+        if failed:
+            return run_on_ui_thread(lambda: self.notify("Не загрузились списки: " + ", ".join(failed), "error"))
         self._set_stats(entries)
 
     def _fetch_proxies(self):
@@ -351,18 +338,13 @@ class ProxyManagerPlugin(BasePlugin):
         run_on_queue(self._do_fetch, PLUGINS_QUEUE)
 
     def _do_fetch(self, automatic=False):
-        entries = self._load_entries()
-        if entries is None:
+        entries, failed = self._load_entries()
+        if len(failed) == len(_SOURCES):
             if not automatic:
-                run_on_ui_thread(lambda: self.notify("Не удалось загрузить свежий список прокси", "error"))
+                run_on_ui_thread(lambda: self.notify("Оба списка прокси недоступны", "error"))
             return
-        self._set_stats(entries)
-        ping_mode = self._filter_on() and self.get_setting("fetch_mode", 0) == 2
-        ping_limit = None
-        if ping_mode:
-            index = self.get_setting("ping_limit", 1)
-            ping_limit = _PING_LIMITS[index] if type(index) is int and 0 <= index < len(_PING_LIMITS) else 25
-            entries = sorted(entries, key=_ping_value)
+        if not failed:
+            self._set_stats(entries)
         try:
             controller = _proxy_controller()
             proxy_info = jclass("org.telegram.messenger.SharedConfig$ProxyInfo")
@@ -372,7 +354,7 @@ class ProxyManagerPlugin(BasePlugin):
             owned = set(json.loads(self.get_setting(_MANAGED_KEY, "[]"))) & existing.keys()
             feed_keys = set()
             added = already_present = removed = skipped = 0
-            safe_to_remove = True
+            safe_to_remove = not failed
             selected = set()
             try:
                 for entry in entries:
@@ -389,8 +371,6 @@ class ProxyManagerPlugin(BasePlugin):
                         skipped += 1
                         continue
                     if not (self._is_allowed(p) and self._country_allowed(entry)) or key in selected:
-                        continue
-                    if ping_limit is not None and (len(selected) >= ping_limit or _ping_value(entry) == float("inf")):
                         continue
                     selected.add(key)
                     if key in existing:
@@ -424,12 +404,15 @@ class ProxyManagerPlugin(BasePlugin):
                     nc = jclass("org.telegram.messenger.NotificationCenter")
                     nc.getGlobalInstance().postNotificationName(nc.proxySettingsChanged)
                 run_on_ui_thread(refresh)
-            self.set_setting("last_import_at", time.time())
+            if safe_to_remove:
+                self.set_setting("last_import_at", time.time())
             if not automatic:
                 self._schedule_auto()
             msg = f"Добавлено: {added}. Уже было: {already_present}. Убрано: {removed}."
-            if not entries:
-                msg = "В свежем списке нет проверенных прокси. " + msg
+            if failed:
+                msg += " Не загрузились списки: " + ", ".join(failed) + "."
+            elif not entries:
+                msg = "Списки поставщиков пусты. " + msg
             if skipped:
                 msg += f" Пропущено: {skipped}."
             if not automatic:
