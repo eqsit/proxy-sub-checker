@@ -294,7 +294,11 @@ func collect(ctx context.Context, urls []string, max int, output string) (mt, we
 				return
 			}
 			defer func() { <-downloads }()
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+			kind, endpoint, split := strings.Cut(source, " ")
+			if !split {
+				kind, endpoint = "", source
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(endpoint), nil)
 			if err != nil {
 				return
 			}
@@ -313,7 +317,7 @@ func collect(ctx context.Context, urls []string, max int, output string) (mt, we
 				log.Printf("source %d: invalid response", i+1)
 				return
 			}
-			feeds[i] = parseFeed(data)
+			feeds[i] = filterSource(parseFeed(data), kind)
 			log.Printf("source %d: %d parsed", i+1, len(feeds[i]))
 		})
 	}
@@ -325,12 +329,27 @@ func collect(ctx context.Context, urls []string, max int, output string) (mt, we
 	return chooseCandidates(feeds, previous, max, int(time.Now().UTC().Unix()/300))
 }
 
+func filterSource(entries []entry, kind string) []entry {
+	if kind == "" {
+		return entries
+	}
+	result := entries[:0]
+	for _, p := range entries {
+		if (kind == "web" && p.Via != "") || (kind == "mtproto" && p.Via == "") {
+			result = append(result, p)
+		}
+	}
+	return result
+}
+
 func chooseCandidates(feeds [][]entry, previous []entry, limit, slot int) (mt, web []entry) {
 	seen := make(map[string]bool)
 	maxWeb := min(12, limit/4)
 	var webPool []entry
+	eligible := make(map[string]bool)
 	for _, feed := range feeds {
 		for _, p := range feed {
+			eligible[p.key()] = true
 			if p.Via != "" {
 				webPool = append(webPool, p)
 			}
@@ -359,7 +378,7 @@ func chooseCandidates(feeds [][]entry, previous []entry, limit, slot int) (mt, w
 		}
 	}
 	for _, p := range previous {
-		if p.Via != "" {
+		if p.Via != "" && eligible[p.key()] {
 			add(p)
 		}
 	}
@@ -383,7 +402,7 @@ func chooseCandidates(feeds [][]entry, previous []entry, limit, slot int) (mt, w
 		if reserve == 0 || len(mt)+len(web) >= limit {
 			break
 		}
-		if p.Via == "" && !seen[p.key()] {
+		if p.Via == "" && eligible[p.key()] && !seen[p.key()] {
 			add(p)
 			reserve--
 		}

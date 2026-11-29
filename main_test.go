@@ -51,3 +51,16 @@ func TestPublicIP(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceProtocolAndPreviousEntries(t *testing.T) {
+	mt := entry{Server: "mt.example", Port: 443, Secret: "mt"}
+	web := entry{Server: "web.example", Via: "https", Secret: "web"}
+	retiredMT := entry{Server: "old-mt.example", Port: 443, Secret: "old"}
+	retiredWeb := entry{Server: "old-web.example", Via: "websocket", Secret: "old"}
+	fromMT := filterSource([]entry{mt, retiredWeb}, "mtproto")
+	fromWeb := filterSource([]entry{web, retiredMT}, "web")
+	a, b := chooseCandidates([][]entry{fromMT, fromWeb}, []entry{retiredMT, retiredWeb}, 20, 0)
+	if len(a) != 1 || len(b) != 1 || a[0] != mt || b[0] != web {
+		t.Fatalf("unexpected selected candidates: %#v %#v", a, b)
+	}
+}
